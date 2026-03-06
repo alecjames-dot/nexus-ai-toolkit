@@ -1,0 +1,16 @@
+{
+  "name": "@nexus/claude-skill",
+  "version": "0.1.0",
+  "description": "Claude Code skill and project templates for Nexus smart contract development",
+  "scripts": {
+    "test": "vitest run",
+    "test:foundry": "cd templates/foundry-starter && forge test",
+    "lint": "echo 'No TypeScript in this package to lint'"
+  },
+  "devDependencies": {
+    "vitest": "^1.4.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

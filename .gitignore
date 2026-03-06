@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+out/
+build/
+
+# Environment files — never commit private keys
+.env
+.env.local
+.env.*.local
+
+# Build artifacts
+packages/llms-txt/public/
+packages/llms-txt/.official-docs-cache.md
+
+# Foundry artifacts
+/cache
+/broadcast
+packages/claude-skill/templates/foundry-starter/lib/
+packages/claude-skill/templates/foundry-starter/out/
+packages/claude-skill/templates/foundry-starter/cache/
+
+# Hardhat artifacts
+packages/claude-skill/templates/hardhat-starter/artifacts/
+packages/claude-skill/templates/hardhat-starter/cache/
+packages/claude-skill/templates/hardhat-starter/typechain-types/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp

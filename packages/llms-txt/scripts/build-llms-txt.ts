@@ -1,0 +1,334 @@
+#!/usr/bin/env ts-node
+/**
+ * build-llms-txt.ts
+ *
+ * Reads local markdown files from docs/ AND fetches live content from
+ * https://docs.nexus.xyz to produce:
+ *
+ *   - public/llms.txt       — structured summary (llms.txt standard)
+ *   - public/llms-full.txt  — full reference: local docs + official Nexus docs
+ *
+ * Run: npm run build:llms
+ * CI-safe: set NEXUS_SKIP_FETCH=1 to skip the network fetch (uses cache if present).
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+
+const DOCS_DIR = path.resolve(__dirname, '../docs');
+const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const CACHE_PATH = path.resolve(__dirname, '../.official-docs-cache.md');
+
+// Official doc pages to fetch and include in llms-full.txt
+const OFFICIAL_PAGES: Array<{ slug: string; title: string }> = [
+  { slug: '/network/building-on-the-layer-1/network-information.md', title: 'Network Information' },
+  { slug: '/network/overview/introduction.md',                        title: 'Network Introduction' },
+  { slug: '/network/overview/system-overview.md',                     title: 'System Overview' },
+  { slug: '/architecture/nexusevm.md',                                title: 'NexusEVM' },
+  { slug: '/architecture/nexuscore.md',                               title: 'NexusCore' },
+  { slug: '/architecture/dual-block-execution.md',                    title: 'Dual-Block Execution' },
+  { slug: '/zkvm/overview/the-nexus-zkvm.md',                         title: 'The Nexus zkVM' },
+  { slug: '/zkvm/overview/zkvm-overview.md',                          title: 'zkVM Overview' },
+];
+
+const DOCS_BASE_URL = 'https://docs.nexus.xyz';
+
+interface DocFile {
+  filename: string;
+  content: string;
+}
+
+// ---------------------------------------------------------------------------
+// Local docs
+// ---------------------------------------------------------------------------
+
+function readDocFiles(docsDir: string): DocFile[] {
+  const entries = fs.readdirSync(docsDir).sort();
+  return entries
+    .filter((entry) => entry.endsWith('.md'))
+    .map((filename) => ({
+      filename,
+      content: fs.readFileSync(path.join(docsDir, filename), 'utf-8'),
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// Official docs fetch
+// ---------------------------------------------------------------------------
+
+async function fetchPage(slug: string): Promise<string> {
+  const url = `${DOCS_BASE_URL}${slug}`;
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} fetching ${url}`);
+  }
+  return response.text();
+}
+
+async function fetchOfficialDocs(skipFetch: boolean): Promise<string> {
+  if (skipFetch && fs.existsSync(CACHE_PATH)) {
+    console.log('  Using cached official docs (NEXUS_SKIP_FETCH=1)');
+    return fs.readFileSync(CACHE_PATH, 'utf-8');
+  }
+
+  console.log(`  Fetching ${OFFICIAL_PAGES.length} pages from ${DOCS_BASE_URL}...`);
+
+  // Fetch llms.txt index first
+  const indexRaw = await fetchPage('/llms.txt');
+
+  const sections: string[] = [
+    `<!-- Official docs fetched from ${DOCS_BASE_URL} at ${new Date().toISOString()} -->`,
+    '',
+    `## Official Nexus Docs Index (${DOCS_BASE_URL}/llms.txt)`,
+    '',
+    indexRaw,
+  ];
+
+  // Fetch each page with a small delay to be polite
+  for (const page of OFFICIAL_PAGES) {
+    try {
+      const content = await fetchPage(page.slug);
+      // Strip Gitbook image tags and hint blocks to keep content clean
+      const cleaned = content
+        .replace(/<figure>[\s\S]*?<\/figure>/g, '')
+        .replace(/{% hint.*?%}[\s\S]*?{% endhint %}/g, '')
+        .replace(/{% code.*?%}/g, '')
+        .replace(/{% endcode %}/g, '')
+        .replace(/{% stepper %}|{% endstepper %}|{% step %}|{% endstep %}/g, '')
+        .replace(/&#x20;/g, ' ')
+        .trim();
+
+      sections.push(`\n---\n\n<!-- Official: ${DOCS_BASE_URL}${page.slug} -->\n\n## ${page.title}\n\n${cleaned}`);
+      console.log(`    ✓ ${page.title}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`    ✗ ${page.title}: ${message} (skipped)`);
+    }
+  }
+
+  const result = sections.join('\n');
+
+  // Cache for CI / offline use
+  fs.writeFileSync(CACHE_PATH, result, 'utf-8');
+
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Output builders
+// ---------------------------------------------------------------------------
+
+function ensurePublicDir(publicDir: string): void {
+  if (!fs.existsSync(publicDir)) {
+    fs.mkdirSync(publicDir, { recursive: true });
+  }
+}
+
+function buildLlmsFullTxt(localDocs: DocFile[], officialDocs: string): string {
+  const header = [
+    '# Nexus Developer Documentation — Full Reference',
+    '',
+    '> Complete reference combining local developer guides with official Nexus documentation.',
+    '> Generated by @nexus/llms-txt. Do not edit manually.',
+    `> Generated at: ${new Date().toISOString()}`,
+    '',
+    '---',
+    '',
+  ].join('\n');
+
+  const localSection =
+    '# Part 1: Developer Guides\n\n' +
+    localDocs
+      .map((doc) => `<!-- Source: ${doc.filename} -->\n\n${doc.content}`)
+      .join('\n\n---\n\n');
+
+  const officialSection = '# Part 2: Official Nexus Documentation\n\n' + officialDocs;
+
+  return [header, localSection, '\n\n---\n\n', officialSection].join('\n');
+}
+
+function buildLlmsTxt(docs: DocFile[]): string {
+  const getDoc = (prefix: string): string => {
+    const doc = docs.find((d) => d.filename.startsWith(prefix));
+    return doc?.content ?? '';
+  };
+
+  const smartContracts = getDoc('03-');
+
+  const hardhatConfigMatch = smartContracts.match(
+    /```typescript\n(\/\/ hardhat\.config\.ts[\s\S]*?)```/
+  );
+  const hardhatConfig = hardhatConfigMatch
+    ? hardhatConfigMatch[1].trim()
+    : '[See docs/03-smart-contract-development.md]';
+
+  const foundryTomlMatch = smartContracts.match(/```toml\n(# foundry\.toml[\s\S]*?)```/);
+  const foundryToml = foundryTomlMatch
+    ? foundryTomlMatch[1].trim()
+    : '[See docs/03-smart-contract-development.md]';
+
+  return `# Nexus
+
+> Nexus is a Layer 1 blockchain with a dual-execution architecture: NexusEVM (full EVM compatibility \
+for smart contracts) and NexusCore (high-frequency co-processors for financial operations). \
+Secured by NexusBFT consensus and backed by the Nexus zkVM for verifiable computation.
+
+## Docs
+
+- [Full Reference](/llms-full.txt)
+- [Official Docs](https://docs.nexus.xyz)
+
+## Chain Overview
+
+- **Chain ID**: 3945 (testnet)
+- **Native Token**: NEX (18 decimals)
+- **Consensus**: NexusBFT — custom Byzantine Fault Tolerant protocol
+- **Block time**: NexusCore blocks every 50–100 ms; NexusEVM blocks every 4–10 Core blocks (sub-second)
+- **EVM layer**: NexusEVM — full EVM compatibility, same bytecode and gas semantics as Ethereum
+- **Solidity**: Any version targeting standard EVM; Vyper also supported
+- **zkVM**: Separate Rust-based proof system for verifiable computation — not the EVM layer
+
+## RPC Endpoints
+
+### Testnet
+
+| Transport | URL |
+|---|---|
+| HTTP | https://testnet.rpc.nexus.xyz |
+| WebSocket | wss://testnet.rpc.nexus.xyz |
+| Explorer (primary) | https://nexus.testnet.blockscout.com |
+| Explorer (alt) | https://testnet.explorer.nexus.xyz |
+| Faucet | https://faucet.nexus.xyz |
+| Faucet (Alchemy) | https://faucets.alchemy.com/faucets/nexus-testnet |
+
+### Quick examples
+
+**Get block number (curl)**
+\`\`\`bash
+curl -X POST https://testnet.rpc.nexus.xyz \\
+  -H "Content-Type: application/json" \\
+  -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}'
+\`\`\`
+
+**Get balance (ethers.js v6)**
+\`\`\`typescript
+import { JsonRpcProvider, formatEther } from 'ethers';
+const provider = new JsonRpcProvider('https://testnet.rpc.nexus.xyz', { chainId: 3945, name: 'nexus-testnet' });
+const balance = await provider.getBalance('0xYOUR_ADDRESS');
+console.log(formatEther(balance), 'NEX');
+\`\`\`
+
+**Get balance (viem)**
+\`\`\`typescript
+import { createPublicClient, http } from 'viem';
+const client = createPublicClient({ chain: nexusTestnet, transport: http() });
+const balance = await client.getBalance({ address: '0xYOUR_ADDRESS' });
+\`\`\`
+
+## Smart Contract Development
+
+- **EVM environment**: NexusEVM — identical to Ethereum EVM at the bytecode level
+- **Solidity**: All versions (^0.8.x recommended); Vyper also supported
+- **OpenZeppelin v5.x**: Fully compatible
+- **Nexus-specific patterns**: None required — contracts written for Ethereum deploy unchanged
+- **Cross-domain**: NexusEVM contracts can call NexusCore co-processors via precompiles (advanced)
+
+**Hardhat config**
+\`\`\`typescript
+${hardhatConfig}
+\`\`\`
+
+**Foundry config (foundry.toml)**
+\`\`\`toml
+${foundryToml}
+\`\`\`
+
+## SDK & Library Compatibility
+
+| Library | Version | Notes |
+|---|---|---|
+| ethers.js | v6 | Full support — pass \`chainId: 3945\` to provider |
+| viem | latest | Full support — define \`nexusTestnet\` chain object |
+| wagmi | v2 | Full support — use custom chain config |
+| Hardhat | latest | Full support — add \`nexusTestnet\` network to config |
+| Foundry | latest | Full support — set RPC in \`foundry.toml\` |
+
+## Deployment & Verification
+
+### Hardhat
+
+\`\`\`bash
+# Deploy
+npx hardhat run scripts/deploy.ts --network nexusTestnet
+
+# Verify (Blockscout)
+npx hardhat verify --network nexusTestnet 0xCONTRACT_ADDRESS
+\`\`\`
+
+### Foundry
+
+\`\`\`bash
+# Deploy
+forge script script/Deploy.s.sol:DeployCounter \\
+  --rpc-url https://testnet.rpc.nexus.xyz \\
+  --broadcast \\
+  --private-key $PRIVATE_KEY
+
+# Verify via Blockscout
+forge verify-contract 0xCONTRACT src/Counter.sol:Counter \\
+  --verifier blockscout \\
+  --verifier-url https://nexus.testnet.blockscout.com/api \\
+  --chain-id 3945
+\`\`\`
+
+## Common Errors & Troubleshooting
+
+| Error | Cause | Fix |
+|---|---|---|
+| \`ECONNREFUSED\` / \`ETIMEDOUT\` | Cannot reach RPC | Verify URL is \`https://testnet.rpc.nexus.xyz\` |
+| \`429 Too Many Requests\` | Rate limit exceeded | Add backoff; retry after a few seconds |
+| \`execution reverted\` during gas estimation | Tx would revert | Check params, balance, and contract preconditions |
+| \`Invalid chain ID\` | Wrong chain configured | Set chain ID to \`3945\` everywhere |
+| \`insufficient funds\` | No testnet NEX | Get NEX from https://faucet.nexus.xyz or https://faucets.alchemy.com/faucets/nexus-testnet |
+| \`nonce too low\` | Nonce tracking issue | Fetch nonce with \`provider.getTransactionCount(addr, 'pending')\` |
+`;
+}
+
+function writeFile(filePath: string, content: string): void {
+  fs.writeFileSync(filePath, content, 'utf-8');
+  const sizeKb = Math.round(Buffer.byteLength(content, 'utf-8') / 1024);
+  console.log(`  Written: ${path.relative(process.cwd(), filePath)} (${sizeKb} KB)`);
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+async function main(): Promise<void> {
+  console.log('Building llms.txt files...\n');
+
+  if (!fs.existsSync(DOCS_DIR)) {
+    throw new Error(`docs/ directory not found at: ${DOCS_DIR}`);
+  }
+
+  const skipFetch = process.env['NEXUS_SKIP_FETCH'] === '1';
+  const localDocs = readDocFiles(DOCS_DIR);
+  console.log(`  Found ${localDocs.length} local doc file(s): ${localDocs.map((d) => d.filename).join(', ')}\n`);
+
+  const officialDocs = await fetchOfficialDocs(skipFetch);
+
+  ensurePublicDir(PUBLIC_DIR);
+
+  const llmsTxt = buildLlmsTxt(localDocs);
+  const llmsFullTxt = buildLlmsFullTxt(localDocs, officialDocs);
+
+  writeFile(path.join(PUBLIC_DIR, 'llms.txt'), llmsTxt);
+  writeFile(path.join(PUBLIC_DIR, 'llms-full.txt'), llmsFullTxt);
+
+  console.log('\nDone.');
+}
+
+main().catch((err: unknown) => {
+  console.error('Build failed:', err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});
